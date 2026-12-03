@@ -595,7 +595,7 @@ async function renderHome(){
   S.project=null; S.readOnly=false; S.viewToken=null; S.imgStore=null; document.title='Découpages';
   const app=$('#app'); app.replaceChildren();
   const cloud=mode()==='cloud';
-  const top=h('header',{class:'top'},h('div',{class:'brand serif',text:'Découpages'}),h('span',{class:'pill',text:cloud?'Cloud':'Ce navigateur'}),h('div',{class:'grow'}),topIcon('gear','Réglages',openSettings),btn('Nouveau projet','plus',openNewProject,'primary'));
+  const top=h('header',{class:'top'},h('div',{class:'brand serif',text:'Découpages'}),h('span',{class:'pill',text:cloud?'Cloud':'Ce navigateur'}),h('div',{class:'grow'}),topIcon('gear','Réglages',openSettings),btn('Importer','dl',()=>pickZip(),''),btn('Nouveau projet','plus',openNewProject,'primary'));
   const main=h('main',{class:'home'}); app.append(top,main);
   if(!cloud) main.append(h('div',{class:'notice'},h('span',{},h('b',{text:'Mode local. '}),'Tes projets restent dans ce navigateur : idéal pour tester. Branche ton Worker Cloudflare pour les liens de partage et l’accès depuis tous tes appareils.'),btn('Brancher le cloud','link',openSettings)));
   const usageBox=h('div'); main.append(usageBox);
@@ -658,6 +658,40 @@ async function openArchive(sm,bytes){
   modal('Archiver puis supprimer',body,[{label:'Fermer'},{label:bytes?`Supprimer (libère ${fmtBytes(bytes)})`:'Supprimer le projet',danger:true,fn:async()=>{
     if(!await confirmBox('Supprimer définitivement ?','As-tu bien enregistré ton archive ? Le projet et ses images seront effacés.','Supprimer',true)) return false;
     try{ await store().remove(p); toast('Projet supprimé, espace libéré'); }catch(e){ toast('Suppression impossible : '+e.message); } renderHome(); }}]);
+}
+/* ---------------------------------------------------------------- import d'un projet (.zip contenant projet.json + images) */
+async function readZip(file){
+  const buf=new Uint8Array(await file.arrayBuffer()), dv=new DataView(buf.buffer,buf.byteOffset,buf.byteLength);
+  let e=buf.length-22; while(e>=0&&dv.getUint32(e,true)!==0x06054b50) e--; if(e<0) throw new Error('fichier zip illisible');
+  const n=dv.getUint16(e+10,true), files=new Map(); let q=dv.getUint32(e+16,true);
+  for(let k=0;k<n;k++){ const method=dv.getUint16(q+10,true), csize=dv.getUint32(q+20,true), nl=dv.getUint16(q+28,true), xl=dv.getUint16(q+30,true), cl=dv.getUint16(q+32,true), lho=dv.getUint32(q+42,true);
+    const name=new TextDecoder().decode(buf.subarray(q+46,q+46+nl)); q+=46+nl+xl+cl;
+    const start=lho+30+dv.getUint16(lho+26,true)+dv.getUint16(lho+28,true); files.set(name,{method,data:buf.subarray(start,start+csize)}); }
+  const get=async name=>{ const f=files.get(name); if(!f) return null; if(f.method===0) return f.data;
+    if(f.method===8) return new Uint8Array(await new Response(new Blob([f.data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+    throw new Error('compression du zip non gérée'); };
+  return {names:[...files.keys()],get};
+}
+function pickZip(){ const i=h('input',{type:'file',accept:'.zip,application/zip',style:'display:none'}); i.onchange=()=>{ const f=i.files[0]; i.remove(); if(f) importProject(f); }; document.body.append(i); i.click(); }
+async function importProject(file){
+  const t=toast('Lecture du fichier…',{sticky:true});
+  try{
+    const z=await readZip(file), jn=z.names.find(n=>/(^|\/)projet\.json$/.test(n)&&!n.includes('__MACOSX'));
+    if(!jn) throw new Error('ce zip ne contient pas de projet (projet.json manquant)');
+    const base=jn.slice(0,jn.length-'projet.json'.length), data=JSON.parse(new TextDecoder().decode(await z.get(jn))), src=data.project||data;
+    const p=newProject({title:src.title||file.name.replace(/\.zip$/i,''),subtitle:src.subtitle||'',aspect:src.aspect,tcFormat:src.tcFormat});
+    Object.assign(p,{prefix:src.prefix||'Plan',fps:+src.fps||25,fit:src.fit||'cover',multi:src.multi||'stack',cardW:+src.cardW||300,hideNotes:!!src.hideNotes});
+    const num=v=>typeof v==='number'&&isFinite(v)?v:null, total=(src.shots||[]).reduce((a,s)=>a+(s.images||[]).length,0); let done=0, missing=0;
+    for(const s of src.shots||[]){
+      const sh={...newShot(),col:+s.col||0,row:+s.row||0,label:(s.label==null||s.label==='')?null:String(s.label),tcIn:num(s.tcIn),tcOut:num(s.tcOut),text:s.text||'',size:s.size||'',move:s.move||'',place:s.place||'',notes:s.notes||''};
+      for(const im of s.images||[]){ t.set(`Envoi des images ${++done}/${total}…`); const bytes=await z.get(base+im.file); if(!bytes){ missing++; continue; }
+        const type=im.type||typeFromName(im.file)||'image/jpeg', f=new File([bytes],im.name||im.file.split('/').pop(),{type});
+        sh.images.push({key:await store().upload(p.id,f),type,name:f.name}); }
+      p.shots.push(sh);
+    }
+    normalize(p); p.updatedAt=now(); await store().save(p);
+    t.set(`Projet importé : ${p.shots.length} plans, ${done-missing} images${missing?` (${missing} manquantes)`:''}`); t.close(3500); go('#/p/'+p.id);
+  }catch(e){ t.set('Import impossible : '+e.message); t.close(6000); }
 }
 async function duplicateProject(id){
   const t=toast('Duplication…',{sticky:true});
@@ -1061,6 +1095,9 @@ async function downloadZip(){
     const worker=async()=>{ while(i<jobs.length){ const k=i++, j=jobs[k]; try{ entries[k]={name:'images/'+j.name,data:new Uint8Array(await (await getBlob(j.key)).arrayBuffer())}; }catch{ failed++; } t.set(`Images ${++done}/${jobs.length}…`); } };
     await Promise.all(Array.from({length:Math.min(4,jobs.length)},worker));
     const list=entries.filter(Boolean); list.push({name:slug(p.title||'decoupage')+'_decoupage.csv',data:new TextEncoder().encode(csvText())});
+    const ok=new Set(list.map(e=>e.name)), exp=JSON.parse(JSON.stringify(p));
+    exp.shots.forEach(s=>{ const info=seq.map.get(s.id); s.images=s.images.filter(im=>!im.pending).map((im,k)=>({file:'images/'+fileNameFor(p,s,info,im,k),type:im.type,name:im.name})).filter(im=>ok.has(im.file)); });
+    delete exp.shareToken; list.push({name:'projet.json',data:new TextEncoder().encode(JSON.stringify({format:'decoupage-import',version:1,project:exp},null,1))});
     saveBlob(makeZip(list),slug(p.title||'decoupage')+'_decoupage.zip');
     t.set(failed?`Zip prêt (${failed} image${failed>1?'s':''} manquante${failed>1?'s':''})`:'Zip prêt'); t.close(2500); }
   catch(e){ t.set('Échec du zip : '+e.message); t.close(5000); }
