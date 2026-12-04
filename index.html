@@ -248,7 +248,7 @@ body.embed .board{padding:24px 28px 120px}
 .code{font:12px/1.5 ui-monospace,Menlo,monospace;background:#f5f6f7;border:1px solid var(--line);border-radius:8px;padding:8px 10px;width:100%;resize:none;height:64px;outline:none}
 .sect{border-top:1px solid var(--line);margin-top:16px;padding-top:14px}
 .sect h4{margin:0 0 8px;font-size:13px}
-@media (max-width:460px){body.embed .board.ro{display:flex;flex-direction:column;gap:22px;width:auto}body.embed .board.ro .card{width:100%}}
+@media (max-width:460px){body.notion .board-wrap{overflow-y:auto;cursor:auto}body.embed .board.ro{display:flex;flex-direction:column;gap:22px;width:auto}body.embed .board.ro .card{width:100%}}
 .add-img{position:absolute;left:50%;bottom:8px;transform:translateX(-50%);height:26px;padding:0 10px;border-radius:99px;background:rgba(15,16,20,.62);color:#fff;display:flex;align-items:center;justify-content:center;gap:5px;font-size:11.5px;font-weight:500;cursor:pointer;opacity:0;white-space:nowrap;transition:opacity .15s,background .15s;z-index:3}
 .card:hover .add-img,.add-img:focus-visible{opacity:1}
 body.filedrag .add-img{opacity:1;left:0;right:0;bottom:0;transform:none;height:42%;border-radius:0;background:rgba(43,61,255,.55);font-size:13px}
@@ -263,6 +263,11 @@ body.notion.nt-light{background:#ffffff}
 body.notion.nt-dark{background:#191919;--n-ink:rgba(255,255,255,.86);--n-ink2:rgba(255,255,255,.72);--n-mute:rgba(255,255,255,.42);--n-soft:rgba(255,255,255,.06);--n-line:rgba(255,255,255,.12)}
 body.notion.nt-auto{background:#ffffff}
 @media (prefers-color-scheme:dark){body.notion.nt-auto{background:#191919;--n-ink:rgba(255,255,255,.86);--n-ink2:rgba(255,255,255,.72);--n-mute:rgba(255,255,255,.42);--n-soft:rgba(255,255,255,.06);--n-line:rgba(255,255,255,.12)}}
+/* Notion : la molette verticale fait défiler la page Notion, pas le storyboard ; on se déplace en cliquant-glissant */
+body.notion .board-wrap{overflow-x:auto;overflow-y:hidden;cursor:grab;overscroll-behavior-y:auto}
+body.notion .board-wrap.panning{cursor:grabbing;user-select:none;-webkit-user-select:none}
+body.notion .board-wrap.panning *{cursor:grabbing!important}
+body.notion .nt-hint{opacity:.8}
 body.notion .nt-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:2px 2px 12px;font-size:13px;color:var(--n-mute)}
 body.notion .nt-title{font-weight:600;color:var(--n-ink);font-size:14px}
 body.notion .nt-head a{color:var(--n-mute);text-decoration:none;display:inline-flex;align-items:center;gap:3px}
@@ -759,7 +764,7 @@ function buildShell(){
   if(S.embed){
     const wrap=h('div',{class:'board-wrap'}), board=h('div',{class:'board ro'}); wrap.append(board);
     S.liveEl=h('span',{class:'live'}); const open=h('a',{href:shareUrlFor(S.viewToken,S.viewApi,false),target:'_blank',rel:'noopener'},'Ouvrir',icon('next',12));
-    if(S.embed==='notion'){ S.statsEl=h('span'); app.append(h('div',{class:'nt-head'},h('span',{class:'nt-title',text:p.title||'Découpage'}),S.statsEl,S.liveEl,open),wrap); }
+    if(S.embed==='notion'){ S.statsEl=h('span'); app.append(h('div',{class:'nt-head'},h('span',{class:'nt-title',text:p.title||'Découpage'}),S.statsEl,S.liveEl,open,h('span',{class:'nt-hint',text:'· cliquer-glisser pour se déplacer'})),wrap); dragPan(wrap); }
     else { S.statsEl=null; app.append(wrap,h('div',{class:'embed-bar'},S.liveEl,open)); }
     S.wrap=wrap; S.board=board; applyVars(); setLive(S.liveState||'on'); return;
   }
@@ -790,6 +795,18 @@ function buildShell(){
   const wrap=h('div',{class:'board-wrap'}), board=h('div',{class:'board'+(ro?' ro':'')}); wrap.append(board); app.append(top,wrap);
   S.wrap=wrap; S.board=board; applyVars(); setSave(S.saveState);
   if(!ro){ setupBoardDnD(); board.addEventListener('mousedown',e=>{ if(e.target===board) select(null); }); }
+}
+// déplacement en cliquant-glissant (vue Notion) ; un vrai clic reste un clic
+function dragPan(w){
+  let st=null, moved=false;
+  w.addEventListener('pointerdown',e=>{ if(e.button!==0||e.pointerType==='touch') return; st={x:e.clientX,y:e.clientY,l:w.scrollLeft,t:w.scrollTop,id:e.pointerId}; moved=false; });
+  w.addEventListener('pointermove',e=>{ if(!st||e.pointerId!==st.id) return; const dx=e.clientX-st.x, dy=e.clientY-st.y;
+    if(!moved&&Math.hypot(dx,dy)<5) return; if(!moved){ moved=true; w.classList.add('panning'); try{ w.setPointerCapture(st.id); }catch{} }
+    w.scrollLeft=st.l-dx; w.scrollTop=st.t-dy; e.preventDefault(); });
+  const end=()=>{ if(!st) return; st=null; w.classList.remove('panning'); };
+  w.addEventListener('pointerup',end); w.addEventListener('pointercancel',end); w.addEventListener('lostpointercapture',end);
+  w.addEventListener('click',e=>{ if(moved){ e.stopPropagation(); e.preventDefault(); moved=false; } },true);
+  w.addEventListener('dragstart',e=>e.preventDefault());
 }
 function applyVars(){ const p=S.project, w=S.wrap; if(!w) return; w.style.setProperty('--cw',(S.zoomOverride||(S.embed==='notion'?Math.max(180,Math.round((p.cardW||300)*.75)):p.cardW)||300)+'px'); w.style.setProperty('--ar',p.aspect||'16/9'); w.style.setProperty('--fit',p.fit||'cover'); }
 function updateStats(){ if(!S.statsEl) return; const n=S.project.shots.length; S.statsEl.textContent=`${n} plan${n>1?'s':''}${S.seq.total?' · '+fmtTC(S.seq.total,S.project):''}`; }
@@ -1253,7 +1270,7 @@ function openShare(){
       const ninp=h('input',{class:'field',readonly:'','aria-label':'Lien pour Notion'}); const setN=()=>{ ninp.value=shareUrl(p,'notion',nth.value); LS.set('dcp.ntTheme',nth.value); }; setN(); nth.onchange=setN; ninp.addEventListener('focus',()=>ninp.select());
       const cpN=async()=>{ try{ await navigator.clipboard.writeText(ninp.value); toast('Lien Notion copié'); }catch{ ninp.select(); try{ document.execCommand('copy'); toast('Lien Notion copié'); }catch{} } };
       body.append(h('div',{class:'sect'},h('h4',{text:'Dans Notion'}),
-        h('p',{class:'muted small',text:'Vue épurée sur fond transparent, en direct. Dans Notion, tape /embed et colle ce lien (ou colle-le puis choisis « Intégrer »). Étire le bloc à la hauteur voulue.'}),
+        h('p',{class:'muted small',text:'Vue épurée, en direct. Dans Notion, tape /embed et colle ce lien, puis étire le bloc à la hauteur voulue. La molette fait défiler ta page Notion ; dans le storyboard, on se déplace en cliquant-glissant ou en défilant horizontalement.'}),
         h('div',{class:'row'},ninp,btn('Copier','copy',cpN,'primary')),h('div',{class:'row'},nth)));
       const eurl=shareUrl(p,true), code=`<iframe src="${eurl}" width="100%" height="720" style="border:0" allowfullscreen></iframe>`;
       const codeEl=h('textarea',{class:'code',readonly:'','aria-label':'Code d’intégration'}); codeEl.value=code;
