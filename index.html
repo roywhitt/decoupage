@@ -788,6 +788,7 @@ function buildShell(){
   if(!ro) top.append(btn('Plan','plus',()=>addAtEnd()));
   const dl=btn('Télécharger','dl',()=>openMenu(dl,[
     {label:'Tout télécharger (.zip)',icon:'pkg',hint:'images + tableau',fn:downloadZip},
+    {label:'Google Sheets (avec images)',icon:'table',fn:openSheets},
     {label:'Tableau pour Excel (.csv)',icon:'table',fn:downloadCSV},
     {label:'Planches storyboard (PDF, images)',icon:'print',fn:()=>openExport(S.project)}]));
   top.append(dl);
@@ -1090,6 +1091,39 @@ function csvText(){
   const rows=[['N°','Plan','TC début','TC fin','Durée','Description','Valeur de plan','Mouvement','Décor','Notes','Images']];
   seq.list.forEach((s,i)=>{ const info=seq.map.get(s.id); rows.push([i+1,`${p.prefix} ${info.label}`,txt(fmtTC(info.tcIn,p)),txt(info.tcOut!=null?fmtTC(info.tcOut,p):''),info.dur!=null?fmtDur(info.dur,p):'',s.text,s.size,s.move,s.place,s.notes,s.images.filter(x=>!x.pending).map((im,k)=>fileNameFor(p,s,info,im,k)).join(', ')]); });
   return '﻿'+rows.map(r=>r.map((c,j)=>(j===2||j===3)?c:q(c)).join(';')).join('\r\n');
+}
+/* ---------------------------------------------------------------- Google Sheets : tableau avec formules IMAGE() */
+function publicImgUrl(key){
+  if(S.readOnly&&S.viewApi) return S.viewApi+'/img/'+key;
+  if(!S.readOnly&&mode()==='cloud') return cfg().api+'/img/'+key;
+  return null;
+}
+function sheetsTSV(){
+  const p=S.project, seq=computeSeq(p), maxI=Math.min(3,Math.max(1,...seq.list.map(s=>s.images.filter(i=>!i.pending).length)));
+  const cell=v=>{ v=String(v??''); return /[\t\n\r]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v; };
+  const head=['N°','Plan',...Array.from({length:maxI},(_,i)=>maxI>1?`Image ${i+1}`:'Image'),'TC début','TC fin','Durée','Description','Valeur de plan','Mouvement','Décor','Notes'];
+  const rows=[head];
+  seq.list.forEach((s,i)=>{ const info=seq.map.get(s.id), ims=s.images.filter(x=>!x.pending).slice(0,maxI);
+    const imgCells=Array.from({length:maxI},(_,k)=>{ const im=ims[k], u=im&&publicImgUrl(im.key); return u?`=IMAGE("${u}")`:''; });
+    const tc=v=>v?`="${v}"`:'';
+    rows.push([i+1,`${p.prefix} ${info.label}`,...imgCells,tc(fmtTC(info.tcIn,p)),tc(info.tcOut!=null?fmtTC(info.tcOut,p):''),info.dur!=null?fmtDur(info.dur,p):'',s.text,s.size,s.move,s.place,(S.readOnly&&p.hideNotes)?'':s.notes]); });
+  return {tsv:rows.map(r=>r.map(cell).join('\t')).join('\n'),maxI,count:seq.list.length};
+}
+function openSheets(){
+  const p=S.project, hasImg=p.shots.some(s=>s.images.length);
+  if(hasImg&&!publicImgUrl('x')){ modal('Google Sheets',h('p',{class:'muted',text:'Pour que Google Sheets affiche les images, elles doivent être en ligne : branche d’abord l’outil sur ton cloud (Réglages → Cloud). En mode local, les images restent dans ce navigateur.'}),[{label:'Fermer'}]); return; }
+  const {tsv,maxI,count}=sheetsTSV(), ta=h('textarea',{class:'code',readonly:'',style:'height:70px'}); ta.value=tsv;
+  const copy=async()=>{ try{ await navigator.clipboard.writeText(tsv); toast('Tableau copié : colle-le dans Google Sheets (⌘V)'); }catch{ ta.select(); try{ document.execCommand('copy'); toast('Tableau copié'); }catch{ toast('Sélectionne le texte et copie-le'); } } };
+  const cols=maxI>1?`C à ${String.fromCharCode(66+maxI)}`:'C';
+  const body=h('div',{},
+    h('p',{class:'muted',text:`${count} plans, une ligne par plan. Les images s’affichent dans les cellules grâce à la formule IMAGE de Google Sheets.`}),
+    h('ol',{class:'steps'},
+      h('li',{text:'Clique sur « Copier le tableau ».'}),
+      h('li',{},'Ouvre un nouveau Google Sheets (',h('a',{href:'https://sheets.new',target:'_blank',rel:'noopener',text:'sheets.new'}),'), clique sur la case A1 et colle (⌘V).'),
+      h('li',{text:`Agrandis les lignes pour voir les images : sélectionne les lignes 2 à ${count+1} → clic droit → « Redimensionner les lignes » → 120 px. Élargis la colonne ${cols} (images) à environ 210 px.`})),
+    h('p',{class:'muted small',text:'Les images restent liées à ton cloud : si tu supprimes le projet de l’outil, elles disparaissent aussi du Google Sheets. Les textes, eux, restent.'}),
+    ta);
+  modal('Google Sheets avec images',body,[{label:'Fermer'},{label:'Copier le tableau',primary:true,fn:()=>{ copy(); return false; }}],{wide:true});
 }
 function downloadCSV(){ saveBlob(new Blob([csvText()],{type:'text/csv;charset=utf-8'}),slug(S.project.title||'decoupage')+'_decoupage.csv'); }
 // zip sans compression (les images le sont déjà) : aucune dépendance externe
